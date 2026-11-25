@@ -7,7 +7,6 @@ import pl.dakil.notes.data.NoteSort
 import pl.dakil.notes.data.NoteSummary
 import pl.dakil.notes.data.StoreEntry
 import pl.dakil.notes.data.StoreRef
-import pl.dakil.notes.format.NoteKind
 
 /**
  * One row of the browser, folder or note.
@@ -45,19 +44,6 @@ sealed interface LibraryItem {
 }
 
 /**
- * Which kinds of thing the browser is showing.
- *
- * No display name on the constants: this enum is matched on by the pure listing code, which has no
- * resources to translate one with. See `LibraryFilter.label()`.
- */
-enum class LibraryFilter {
-    ALL,
-    FOLDERS,
-    TEXT,
-    INK,
-}
-
-/**
  * Merges the folders read from the store with the notes read from the index into the one list the
  * browser draws.
  *
@@ -73,37 +59,23 @@ object LibraryListing {
         folders: List<StoreEntry>,
         notes: List<NoteSummary>,
         path: String,
-        filter: LibraryFilter = LibraryFilter.ALL,
         sort: NoteSort = NoteSort.MODIFIED_DESC,
     ): List<LibraryItem> {
         val items = ArrayList<LibraryItem>(folders.size + notes.size)
-        if (filter == LibraryFilter.ALL || filter == LibraryFilter.FOLDERS) {
-            folders
-                // A `.md` note's pictures live there; it is part of the notes beside it, not a
-                // place the user files things. See [Attachments].
-                .filter { !it.name.equals(Attachments.DIR, ignoreCase = true) }
-                // The trash has a screen of its own; as a folder it would be one the user could
-                // file notes into and so lose them a month later.
-                .filter { it.name != TrashNaming.DIR }
-                .map { LibraryItem.Folder(it.ref, it.name, it.modifiedAt, path) }
-                .sortedWith(folderOrder(sort))
-                .forEach { items += it }
-        }
-        if (filter != LibraryFilter.FOLDERS) {
-            // The index has already applied the sort; re-sorting here would only risk disagreeing
-            // with it about ties.
-            notes.asSequence()
-                .filter { filter.accepts(it.kind) }
-                .forEach { items += LibraryItem.Note(it) }
-        }
+        folders
+            // A `.md` note's pictures live there; it is part of the notes beside it, not a place
+            // the user files things. See [Attachments].
+            .filter { !it.name.equals(Attachments.DIR, ignoreCase = true) }
+            // The trash has a screen of its own; as a folder it would be one the user could file
+            // notes into and so lose them a month later.
+            .filter { it.name != TrashNaming.DIR }
+            .map { LibraryItem.Folder(it.ref, it.name, it.modifiedAt, path) }
+            .sortedWith(folderOrder(sort))
+            .forEach { items += it }
+        // The index has already applied the sort; re-sorting here would only risk disagreeing with
+        // it about ties.
+        notes.forEach { items += LibraryItem.Note(it) }
         return items
-    }
-
-    private fun LibraryFilter.accepts(kind: NoteKind): Boolean = when (this) {
-        LibraryFilter.ALL -> true
-        LibraryFilter.FOLDERS -> false
-        LibraryFilter.TEXT -> kind == NoteKind.TEXT
-        LibraryFilter.INK -> kind == NoteKind.INK
     }
 
     /**

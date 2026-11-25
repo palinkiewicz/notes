@@ -57,7 +57,6 @@ data class LibraryUiState(
     val allTags: List<String> = emptyList(),
     val activeTags: Set<String> = emptySet(),
     val sort: NoteSort = NoteSort.MODIFIED_DESC,
-    val filter: LibraryFilter = LibraryFilter.ALL,
     val layout: LibraryLayout = LibraryLayout.CARDS,
     /** What a thumbnail paints over what, as the editor does; see `AppSettings.renderOrder`. */
     val renderOrder: RenderOrder = RenderOrder.DEFAULT,
@@ -247,7 +246,6 @@ class LibraryViewModel(
             folders = entries.filter { it.isDirectory },
             notes = notes,
             path = state.path,
-            filter = state.filter,
             sort = state.sort,
         )
         val tags = index.allTags()
@@ -290,7 +288,7 @@ class LibraryViewModel(
         refresh()
     }
 
-    // ---- Searching and filtering ---------------------------------------------------------------
+    // ---- Searching -----------------------------------------------------------------------------
 
     fun setQuery(query: String) {
         _state.update { it.copy(query = query) }
@@ -326,11 +324,6 @@ class LibraryViewModel(
 
     fun setSort(sort: NoteSort) {
         _state.update { it.copy(sort = sort) }
-        viewModelScope.launch { reload() }
-    }
-
-    fun setFilter(filter: LibraryFilter) {
-        _state.update { it.copy(filter = filter) }
         viewModelScope.launch { reload() }
     }
 

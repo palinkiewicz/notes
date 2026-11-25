@@ -35,13 +35,12 @@ star fill
 undo
 
 # The library
-apps fill
 create_new_folder
 delete fill
 delete_forever
 delete_sweep
-description fill
-draw fill
+description
+draw
 drive_file_move
 error
 folder fill

@@ -237,6 +237,8 @@ fun NotesApp(container: AppContainer, darkTheme: Boolean) {
                 }
             } else {
                 savedScreens.SaveableStateProvider("shell") {
+                // Held inside the shell's own saved state, so it survives the editor too.
+                val tabScreens = rememberSaveableStateHolder()
                 NavigationSuiteScaffold(
                     navigationItems = {
                         for (entry in Destination.entries) {
@@ -299,11 +301,16 @@ fun NotesApp(container: AppContainer, darkTheme: Boolean) {
                                     owner.lifecycle.addObserver(observer)
                                     onDispose { owner.lifecycle.removeObserver(observer) }
                                 }
-                                LibraryScreen(
-                                    viewModel = libraryViewModel,
-                                    onOpenNote = { openNote = it.value },
-                                    reselected = libraryReselected,
-                                )
+                                // Saved across a trip to Settings, or the tab's
+                                // `AnimatedContent` throws its state away: the cards would cascade
+                                // in again on every return and the scroll position would be lost.
+                                tabScreens.SaveableStateProvider("library") {
+                                    LibraryScreen(
+                                        viewModel = libraryViewModel,
+                                        onOpenNote = { openNote = it.value },
+                                        reselected = libraryReselected,
+                                    )
+                                }
                             }
 
                             Destination.SETTINGS -> SettingsScreen(

@@ -3,7 +3,6 @@ package pl.dakil.notes.library
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -45,7 +44,6 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SearchBarState
 import androidx.compose.material3.SearchBarValue
@@ -89,10 +87,8 @@ import pl.dakil.notes.ui.designsystem.AppLinearProgress
 import pl.dakil.notes.ui.designsystem.AppMenu
 import pl.dakil.notes.ui.designsystem.AppMenuChoiceItem
 import pl.dakil.notes.ui.designsystem.AppMenuGroup
-import pl.dakil.notes.ui.designsystem.ConnectedToggleRow
 import pl.dakil.notes.ui.designsystem.EmptyState
 import pl.dakil.notes.ui.designsystem.EntranceScope
-import pl.dakil.notes.ui.designsystem.ToggleOption
 import pl.dakil.notes.ui.designsystem.rememberHaptics
 import pl.dakil.notes.ui.dialog.RenameNoteDialog
 import pl.dakil.notes.ui.icons.NotesIcons
@@ -103,8 +99,8 @@ import java.text.DateFormat
  * The note browser: a file manager over the library, with folders that are real directories.
  *
  * Composed from stock Material 3 Expressive — a large flexible app bar whose subtitle counts what is
- * here, the search bar that opens full screen, a connected button group for the kind filter, the
- * FAB menu for making things, and a floating toolbar for acting on a selection.
+ * here and whose search action opens the full-screen search, the FAB menu for making things, and a
+ * floating toolbar for acting on a selection.
  *
  * The screen has three modes and they are mutually exclusive: browsing, selecting, and moving. Each
  * owns the edges of the screen and back means something different in each, which is why the back
@@ -311,7 +307,7 @@ fun LibraryScreen(
         SearchInputField(
             searchState = searchState,
             text = searchText,
-            placeholder = stringResource(R.string.library_search_in_x, state.folderLabel()),
+            placeholder = stringResource(R.string.library_search),
             onCollapse = { scope.launch { searchState.animateToCollapsed() } },
             onClear = { searchText.setTextAndPlaceCursorAtEnd("") },
         )
@@ -356,17 +352,9 @@ fun LibraryScreen(
             val header: @Composable () -> Unit = {
                 LibraryHeader(
                     state = state,
-                    searchBar = {
-                        SearchBar(
-                            state = searchState,
-                            inputField = inputField,
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        )
-                    },
                     importingLabel = importingLabel,
                     onCrumb = viewModel::goToCrumb,
                     onSort = viewModel::setSort,
-                    onFilter = viewModel::setFilter,
                     onTag = viewModel::toggleTag,
                 )
             }
@@ -405,8 +393,6 @@ fun LibraryScreen(
                                     state.folderLabel(),
                                     state.query,
                                 )
-
-                                state.filter != LibraryFilter.ALL -> stringResource(state.filter.emptyMessage)
 
                                 else -> stringResource(R.string.library_empty_hint)
                             },
@@ -519,7 +505,7 @@ private fun FloatingBar(visible: Boolean, modifier: Modifier, content: @Composab
 
 /**
  * The header above a screen with nothing to scroll — loading, an error, nothing here — with the
- * message centred in the room left below it. The header stays, because the filter in it is often
+ * message centred in the room left below it. The header stays, because an active tag in it is often
  * the reason the screen is empty and has to stay within reach to be undone.
  */
 @Composable
@@ -540,7 +526,7 @@ private fun HeaderAbove(padding: PaddingValues, header: @Composable () -> Unit, 
     }
 }
 
-/** The search field, in the pill and full screen alike. */
+/** The full-screen search's field. */
 @Composable
 private fun SearchInputField(
     searchState: SearchBarState,
@@ -631,37 +617,22 @@ private fun ColumnScope.SearchResults(
 }
 
 /**
- * Everything above the notes that scrolls with them: the search pill, where the user is, what kind
- * of thing is shown and in what order, the tags, and an import in progress.
+ * Everything above the notes that scrolls with them: where the user is, the order things are shown
+ * in, the tags, and an import in progress.
  */
 @Composable
 private fun LibraryHeader(
     state: LibraryUiState,
-    searchBar: @Composable () -> Unit,
     importingLabel: String,
     onCrumb: (Int) -> Unit,
     onSort: (NoteSort) -> Unit,
-    onFilter: (LibraryFilter) -> Unit,
     onTag: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        searchBar()
         Breadcrumbs(state.crumbs, onCrumb)
-        ConnectedToggleRow(
-            options = listOf(
-                ToggleOption(LibraryFilter.ALL, stringResource(R.string.library_filter_all), NotesIcons.AllItems, NotesIcons.AllItemsFill),
-                ToggleOption(LibraryFilter.FOLDERS, stringResource(R.string.library_filter_folders_short), NotesIcons.Folder, NotesIcons.FolderFill),
-                ToggleOption(LibraryFilter.TEXT, stringResource(R.string.library_filter_text_short), NotesIcons.TextNote, NotesIcons.TextNoteFill),
-                ToggleOption(LibraryFilter.INK, stringResource(R.string.library_filter_ink_short), NotesIcons.InkNote, NotesIcons.InkNoteFill),
-            ),
-            selected = state.filter,
-            onSelect = onFilter,
-            modifier = Modifier.padding(horizontal = 4.dp),
-            dense = true,
-        )
         SortAndTags(state, onSort, onTag)
         if (state.importing) {
             AppLinearProgress(
@@ -750,9 +721,7 @@ private fun librarySubtitle(state: LibraryUiState): String? {
 @Composable
 private fun emptyLook(state: LibraryUiState): Pair<ImageVector, RoundedPolygon> = when {
     state.isSearching -> NotesIcons.SearchOff to MaterialShapes.Sunny
-    state.filter == LibraryFilter.FOLDERS -> NotesIcons.Folder to MaterialShapes.Clover4Leaf
-    state.filter == LibraryFilter.TEXT -> NotesIcons.TextNote to MaterialShapes.Clover4Leaf
-    state.filter == LibraryFilter.INK -> NotesIcons.InkNote to MaterialShapes.Clover4Leaf
+    state.activeTags.isNotEmpty() -> NotesIcons.Tag to MaterialShapes.Clover4Leaf
     else -> NotesIcons.BlankNote to MaterialShapes.Cookie12Sided
 }
 
@@ -766,20 +735,6 @@ private fun NoteSort.label(): String = stringResource(
         NoteSort.CREATED_DESC -> R.string.library_sort_created_desc
     },
 )
-
-/**
- * "Nothing of this kind is here" as a whole sentence per filter.
- *
- * The obvious shape — one sentence with the filter's name dropped into it — only reads in English,
- * where lowercasing the label happens to produce a grammatical noun phrase.
- */
-private val LibraryFilter.emptyMessage: Int
-    @StringRes get() = when (this) {
-        // The empty state is only reached with a filter applied, so ALL never asks for a message.
-        LibraryFilter.ALL, LibraryFilter.FOLDERS -> R.string.library_filter_empty_folders
-        LibraryFilter.TEXT -> R.string.library_filter_empty_text
-        LibraryFilter.INK -> R.string.library_filter_empty_ink
-    }
 
 /**
  * The current folder's name for display. The root's is looked up here rather than taken from the

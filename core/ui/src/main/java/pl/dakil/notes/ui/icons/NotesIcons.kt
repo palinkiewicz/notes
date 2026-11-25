@@ -88,15 +88,9 @@ object NotesIcons {
 
     /** A pen drawing a line: a note written by hand. */
     val InkNote: ImageVector @Composable get() = sym(R.drawable.sym_draw)
-    val InkNoteFill: ImageVector @Composable get() = sym(R.drawable.sym_draw_fill)
 
     /** A page of lines: a note that is only text. */
     val TextNote: ImageVector @Composable get() = sym(R.drawable.sym_description)
-    val TextNoteFill: ImageVector @Composable get() = sym(R.drawable.sym_description_fill)
-
-    /** Everything, unfiltered. */
-    val AllItems: ImageVector @Composable get() = sym(R.drawable.sym_apps)
-    val AllItemsFill: ImageVector @Composable get() = sym(R.drawable.sym_apps_fill)
 
     /** A PDF to write on. */
     val Pdf: ImageVector @Composable get() = sym(R.drawable.sym_picture_as_pdf)

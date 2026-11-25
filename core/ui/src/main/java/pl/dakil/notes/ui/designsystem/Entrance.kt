@@ -1,6 +1,5 @@
 package pl.dakil.notes.ui.designsystem
 
-import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -11,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
@@ -21,25 +21,30 @@ private const val STAGGER_MS = 45L
 /** Items further down than this start together with it, so a long page doesn't keep the user waiting. */
 const val MAX_STAGGERED = 6
 
-/** How long after its first entrance a screen may still cascade items in (its first screenful). */
-private const val WINDOW_MS = 1_200L
-
 /**
- * Decides which entrances of one screen may play: those composed within [WINDOW_MS] of the screen's
- * first entrance. Saved with the screen, so items built again later (scrolled back into view, the
- * screen coming back from one pushed over it or from another tab) show at once.
+ * Decides which entrances of one screen may play: those composed in the same frame as the screen's
+ * first entrance — the screenful a lazy list lays out when its content first arrives. Anything
+ * composed after that frame, such as a card scrolled up from below or prefetched for a scroll,
+ * simply sits in its place: sliding in from under the user's finger would read as the list
+ * misbehaving, not as a welcome.
+ *
+ * Saved with the screen, so items built again later (scrolled back into view, the screen coming back
+ * from one pushed over it or from another tab) show at once.
  */
 @Stable
 class EntranceGate internal constructor(private var played: Boolean) {
-    private var openUntil = 0L
+    private var open = false
 
     internal fun admit(): Boolean {
-        val now = SystemClock.uptimeMillis()
         if (!played) {
             played = true
-            openUntil = now + WINDOW_MS
+            open = true
         }
-        return now < openUntil
+        return open
+    }
+
+    internal fun close() {
+        open = false
     }
 
     internal companion object {
@@ -64,7 +69,16 @@ fun EntranceScope(content: @Composable () -> Unit) {
 @Composable
 fun rememberEntrance(): Boolean {
     val gate = LocalEntranceGate.current
-    return remember { gate?.admit() ?: true }
+    val play = remember { gate?.admit() ?: true }
+    // Effects start once the frame that admitted the first screenful has been applied; the next
+    // frame's start is where the gate shuts, before anything is composed for it.
+    if (play && gate != null) {
+        LaunchedEffect(gate) {
+            withFrameNanos { }
+            gate.close()
+        }
+    }
+    return play
 }
 
 /**

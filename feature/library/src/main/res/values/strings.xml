@@ -72,7 +72,6 @@
     <string name="library_empty_title">Nothing here yet</string>
     <string name="library_empty_hint">Tap the button below to start your first note.</string>
     <string name="library_no_matches_in_x">Nothing in %1$s matches \"%2$s\".</string>
-    <string name="library_search_in_x">Search in %1$s</string>
     <string name="library_clear_search">Clear search</string>
     <string name="library_search">Search</string>
     <string name="library_close_search">Close search</string>
@@ -81,18 +80,11 @@
     <string name="library_search_scope_x">Searching %1$s and the folders inside it.</string>
 
     <!--  FILTERS  -->
-    <string name="library_filter_all">All</string>
     <!-- Short forms for the filter buttons above the notes, where four sit side by side. -->
-    <string name="library_filter_folders_short">Folders</string>
-    <string name="library_filter_text_short">Text</string>
-    <string name="library_filter_ink_short">Ink</string>
     <!--
       Full sentences rather than a filter name dropped into one: the label is a noun phrase in some
       languages and a clause in others, and lowercasing one to fit mid-sentence only works in English.
     -->
-    <string name="library_filter_empty_folders">No folders in this folder.</string>
-    <string name="library_filter_empty_text">No text notes in this folder.</string>
-    <string name="library_filter_empty_ink">No ink notes in this folder.</string>
 
     <!--  SORT  -->
     <string name="library_sort_modified_desc">Recently edited</string>

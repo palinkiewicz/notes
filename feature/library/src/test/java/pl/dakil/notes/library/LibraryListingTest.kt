@@ -71,32 +71,6 @@ class LibraryListingTest {
     }
 
     @Test
-    fun `the folders filter hides every note`() {
-        val items = LibraryListing.build(
-            folders = listOf(folder("Work")),
-            notes = listOf(note("Ideas", NoteKind.TEXT), note("Sketch", NoteKind.INK)),
-            path = "",
-            filter = LibraryFilter.FOLDERS,
-        )
-
-        assertEquals(listOf("Work"), items.map { it.name })
-    }
-
-    @Test
-    fun `a kind filter hides the folders as well as the other kind`() {
-        // "Ink notes only" means only ink notes. Leaving the folders in would make the filter read
-        // as "and also everything you can open".
-        val items = LibraryListing.build(
-            folders = listOf(folder("Work")),
-            notes = listOf(note("Ideas", NoteKind.TEXT), note("Sketch", NoteKind.INK)),
-            path = "",
-            filter = LibraryFilter.INK,
-        )
-
-        assertEquals(listOf("Sketch"), items.map { it.name })
-    }
-
-    @Test
     fun `an item carries the folder it is in, not the folder it is`() {
         // Every mutation is keyed by the containing path, so a folder row must report its parent —
         // reporting itself would delete the index rows of the folder above it.

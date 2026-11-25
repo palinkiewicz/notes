@@ -82,7 +82,6 @@
     <string name="library_empty_title">Jeszcze tu pusto</string>
     <string name="library_empty_hint">Dotknij przycisku poniżej, aby zacząć pierwszą notatkę.</string>
     <string name="library_no_matches_in_x">Nic w folderze %1$s nie pasuje do „%2$s”.</string>
-    <string name="library_search_in_x">Szukaj w: %1$s</string>
     <string name="library_clear_search">Wyczyść wyszukiwanie</string>
     <string name="library_search">Szukaj</string>
     <string name="library_close_search">Zamknij wyszukiwanie</string>
@@ -91,13 +90,6 @@
     <string name="library_search_scope_x">Przeszukiwanie folderu %1$s i folderów w nim zawartych.</string>
 
     <!--  FILTERS  -->
-    <string name="library_filter_all">Wszystko</string>
-    <string name="library_filter_folders_short">Foldery</string>
-    <string name="library_filter_text_short">Tekst</string>
-    <string name="library_filter_ink_short">Odręczne</string>
-    <string name="library_filter_empty_folders">W tym folderze nie ma folderów.</string>
-    <string name="library_filter_empty_text">W tym folderze nie ma notatek tekstowych.</string>
-    <string name="library_filter_empty_ink">W tym folderze nie ma notatek odręcznych.</string>
 
     <!--  SORT  -->
     <string name="library_sort_modified_desc">Ostatnio edytowane</string>
