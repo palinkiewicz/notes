@@ -21,7 +21,11 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import pl.dakil.notes.model.RenderOrder
+import pl.dakil.notes.ui.sheet.PreviewPainter
+import pl.dakil.notes.ui.sheet.rememberPreviewPainter
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertTrue
@@ -92,6 +96,24 @@ class NoteRenderingSnapshotTest {
                 Look(theme, DarkThemeOption.DARK, true),
             )
         }
+
+    @Test
+    fun a_worker_can_render_both_text_and_ink_into_a_card() {
+        lateinit var painter: PreviewPainter
+        val look = looks.first()
+        compose.setContent {
+            NotesTheme(look.theme, look.dark, look.pureBlack) {
+                NoteContentTheme { painter = rememberPreviewPainter() }
+            }
+        }
+        compose.waitForIdle()
+        // The instrumentation thread has no UI canvas or composition.
+        val bitmap = painter.render(inkSheet(), emptyMap(), RenderOrder.DEFAULT, IntSize(320, 340)).asAndroidBitmap()
+        val paper = bitmap.getPixel(0, 0)
+        fun hasMarks(rows: IntRange) = rows.any { y -> (0 until bitmap.width).any { x -> bitmap.getPixel(x, y) != paper } }
+        assertTrue("missing text", hasMarks(30..190))
+        assertTrue("missing ink", hasMarks(210..330))
+    }
 
     @Test
     fun notes_render_exactly_as_they_did() {

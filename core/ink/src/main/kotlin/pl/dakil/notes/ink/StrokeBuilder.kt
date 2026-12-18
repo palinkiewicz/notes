@@ -29,6 +29,10 @@ class StrokeBuilder : WidthedPath {
     private var tilts = FloatArray(INITIAL_CAPACITY)
     private var times = IntArray(INITIAL_CAPACITY)
 
+    /** Distinguishes successive strokes even when no empty frame is drawn between them. */
+    var generation = 0
+        private set
+
     private var count = 0
     private var startTimeMs = 0L
     private var anyPressure = false
@@ -105,6 +109,7 @@ class StrokeBuilder : WidthedPath {
         else Rect(minX, minY, maxX, maxY).inflate(spec.width * 0.5f + 1f)
 
     fun start(spec: ToolSpec, config: InputConfig, sample: PointerSample, guide: RulerEdge? = null) {
+        generation++
         this.spec = spec
         this.config = config
         this.guide = guide

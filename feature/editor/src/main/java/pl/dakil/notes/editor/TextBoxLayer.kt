@@ -63,6 +63,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun TextBoxLayer(
+    pages: androidx.compose.runtime.State<IntRange>,
     sheet: Sheet,
     state: EditorUiState,
     viewModel: NoteViewModel,
@@ -88,11 +89,13 @@ fun TextBoxLayer(
     // Remembered because `textBlocks()` sorts by position, and comparing two boxes allocates a
     // mapped Rect for each — so re-deriving it on every recomposition made a note's worth of
     // garbage every time a stroke was committed.
-    val boxes = remember(sheet, state.editingTextBlock) {
-        sheet.textBlocks().filter { it.id != state.editingTextBlock }
-    }
     val format = sheet.format
     val moving = state.selection?.textBlocks.orEmpty()
+    val window = pages.value
+    val all = remember(sheet) { sheet.textBlocks() }
+    val boxes = remember(all, state.editingTextBlock, moving, window, format) {
+        all.filter { it.id != state.editingTextBlock && (it.id in moving || sheet.pageOf(it) in window) }
+    }
 
     Layout(
         modifier = modifier.textBoxTaps(sheet, state, viewModel, ptToPx, paged, zoom, onImageToolTap),

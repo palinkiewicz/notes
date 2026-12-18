@@ -1,5 +1,6 @@
 package pl.dakil.notes.editor
 
+import pl.dakil.notes.model.appending
 import androidx.annotation.StringRes
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Immutable
@@ -1118,7 +1119,7 @@ class NoteViewModel(
             commitEdit(
                 Edit.ReplaceBlock(
                     layer,
-                    layer.copy(strokes = layer.strokes + stroke),
+                    layer.copy(strokes = layer.strokes.appending(stroke)),
                     mergeable = false,
                 )
             )

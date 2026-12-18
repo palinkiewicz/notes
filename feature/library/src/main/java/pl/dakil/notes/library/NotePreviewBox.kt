@@ -1,77 +1,75 @@
 package pl.dakil.notes.library
 
-import pl.dakil.notes.model.RenderOrder
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import pl.dakil.notes.format.NoteKind
-import androidx.compose.runtime.Immutable
-import androidx.compose.ui.graphics.ImageBitmap
-import pl.dakil.notes.model.Sheet
+import pl.dakil.notes.model.RenderOrder
 import pl.dakil.notes.ui.icons.NotesIcons
+import pl.dakil.notes.ui.sheet.PreviewPainter
+import pl.dakil.notes.ui.sheet.rememberPreviewPainter
 import pl.dakil.notes.ui.theme.NoteContentTheme
-import pl.dakil.notes.ui.sheet.InkNotePreview
+import kotlin.math.roundToInt
 
-/**
- * What a card draws of an ink note: its sheet, and its pictures already decoded small.
- *
- * Decoded here, with the read, rather than by the painter: a photograph takes longer to decode
- * than a frame lasts, and a card needs it only a few hundred pixels wide.
- */
-@Immutable
-class NoteThumbnail(val sheet: Sheet, val images: Map<String, ImageBitmap> = emptyMap())
+data class PreviewKey(val ref: String, val modifiedAt: Long, val order: RenderOrder, val size: IntSize)
 
-/** Reads the first page of a note so a card or row can draw it. */
 interface PreviewLoader {
-    /** What is already in memory, answered without suspending so a card's first frame has it. */
-    fun peek(note: LibraryItem.Note): NoteThumbnail?
-
-    /** Reads the note if it has to; null on failure, or for a note with nothing to draw. */
-    suspend fun load(note: LibraryItem.Note): NoteThumbnail?
+    fun peek(key: PreviewKey): ImageBitmap?
+    suspend fun load(note: LibraryItem.Note, key: PreviewKey, painter: PreviewPainter): ImageBitmap?
 }
 
-/**
- * A picture of the note, or a stand-in until there is one.
- *
- * The sheet is fetched per item rather than with the listing, because loading it means opening the
- * `.daknote` and deserialising its strokes — the one thing the index exists to keep off the library
- * path. Fetching it here means only the notes actually on screen are ever read, and the stand-in
- * keeps the row's height stable so nothing jumps when the real thing arrives.
- */
 @Composable
 fun NotePreviewBox(
     note: LibraryItem.Note,
     load: PreviewLoader,
-    /** The user's drawing order; see `AppSettings.renderOrder`. */
     order: RenderOrder,
     modifier: Modifier = Modifier,
 ) {
-    val sheet by produceState(load.peek(note), note.ref, note.modifiedAt) {
-        if (value == null) value = load.load(note)
-    }
-    Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant), Alignment.Center) {
-        val current = sheet
-        if (current != null) {
-            // A picture of the page, so it is drawn the way the page is: in the note's own theme.
-            NoteContentTheme {
-                InkNotePreview(current.sheet, Modifier.fillMaxSize(), images = current.images, order = order)
-            }
-        } else {
-            Icon(
-                imageVector = if (note.summary.kind == NoteKind.INK) NotesIcons.InkNote else NotesIcons.TextNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+    BoxWithConstraints(modifier.background(MaterialTheme.colorScheme.surfaceVariant), Alignment.Center) {
+        val ink = note.summary.kind == NoteKind.INK
+        if (ink && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
+            val scale = (480f / maxOf(constraints.maxWidth, constraints.maxHeight)).coerceAtMost(1f)
+            val size = IntSize(
+                (constraints.maxWidth * scale).roundToInt().coerceAtLeast(1),
+                (constraints.maxHeight * scale).roundToInt().coerceAtLeast(1),
             )
-        }
+            val request = PreviewKey(note.ref.value, note.modifiedAt, order, size)
+            // Reset the remembered result too when the same card gets a new file timestamp.
+            key(request) {
+                NoteContentTheme {
+                    val painter = rememberPreviewPainter()
+                    val bitmap by produceState(load.peek(request), request) {
+                        if (value == null) value = load.load(note, request, painter)
+                    }
+                    val current = bitmap
+                    if (current == null) PreviewIcon(true)
+                    else Image(current, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+                }
+            }
+        } else PreviewIcon(ink)
     }
+}
+
+@Composable
+private fun PreviewIcon(ink: Boolean) {
+    Icon(
+        imageVector = if (ink) NotesIcons.InkNote else NotesIcons.TextNote,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(20.dp),
+    )
 }

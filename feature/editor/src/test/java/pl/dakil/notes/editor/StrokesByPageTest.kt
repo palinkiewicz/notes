@@ -6,6 +6,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import pl.dakil.notes.editor.canvas.InkIndex
+import pl.dakil.notes.editor.canvas.InkWindow
+import pl.dakil.notes.editor.canvas.firstChangedRun
+import pl.dakil.notes.model.appending
 import pl.dakil.notes.editor.canvas.inkLevels
 import pl.dakil.notes.editor.canvas.sameStrokes
 import pl.dakil.notes.editor.canvas.strokesByPage
@@ -291,5 +295,67 @@ class StrokesByPageTest {
         assertEquals(emptyList<Stroke>(), marked.buckets.pages[0])
         assertEquals(listOf(highlighter), marked.selected)
         assertEquals(emptyList<Stroke>(), levels.getValue(order.levelOf(RenderLayer.PEN)).selected)
+    }
+
+    @Test
+    fun `incremental handwriting matches a full rebuild across page breaks selections and undo`() {
+        val order = RenderOrder.DEFAULT
+        for (paged in listOf(true, false)) {
+            val index = InkIndex(order, 3, pageHeight, paged)
+            var current = layer(stroke(10f, 20f))
+            fun check(selected: Set<Stroke> = emptySet()) {
+                val blocks = listOf(current)
+                val actual = index.update(blocks, selected)
+                val expected = inkLevels(blocks, order, 3, pageHeight, paged, selected)
+                for ((level, ink) in expected) {
+                    val result = actual.getValue(level)
+                    assertEquals(ink.buckets.pages, result.buckets.pages)
+                    assertArrayEquals(ink.buckets.lastPage, result.buckets.lastPage)
+                    assertEquals(ink.selected, result.selected)
+                }
+            }
+            check()
+            repeat(260) { i ->
+                val y = i % 200f
+                val added = stroke(y, y + 100f, if (i % 3 == 0) ToolId.HIGHLIGHTER else ToolId.PEN)
+                val before = current
+                current = current.copy(strokes = current.strokes.appending(added))
+                check()
+                if (i == 150) {
+                    check(setOf(added))
+                    check()
+                    val after = current
+                    current = before
+                    check()
+                    current = after
+                    check()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `appending only invalidates the final recording and undo preserves complete runs`() {
+        val original = List(256) { stroke(1f, 3f) }
+        val added = original.appending(stroke(5f, 8f))
+        val next = added.appending(stroke(9f, 10f))
+        assertEquals(2, firstChangedRun(original, added))
+        assertEquals(2, firstChangedRun(added, next))
+        assertEquals(2, firstChangedRun(next, original))
+        assertEquals(1, firstChangedRun(next, original.take(255)))
+        assertEquals(0, firstChangedRun(next, next.reversed()))
+        assertEquals(original, next.take(256))
+    }
+
+    @Test
+    fun `small pans share the same ink window and magnification restores vectors`() {
+        val window = InkWindow.around(10f, 290f, 800f, 0.8f)
+        assertEquals(window, InkWindow.around(20f, 299f, 800f, 0.8f))
+        assertTrue(window.raster)
+        assertFalse(InkWindow.around(10f, 290f, 800f, 1.1f).raster)
+        for (i in -100..4000 step 13) {
+            val panned = InkWindow.around(i.toFloat(), i + 325f, 800f, 1f)
+            assertTrue(panned.top <= i && panned.bottom >= i + 325f)
+        }
     }
 }

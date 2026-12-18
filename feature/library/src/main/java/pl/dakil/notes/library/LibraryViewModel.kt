@@ -35,7 +35,16 @@ import pl.dakil.notes.data.PdfImportException
 import pl.dakil.notes.data.SettingsRepository
 import pl.dakil.notes.data.StoreRef
 import pl.dakil.notes.format.NoteKind
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import pl.dakil.notes.ui.sheet.PreviewPainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pl.dakil.notes.model.ImageBlock
@@ -145,17 +154,14 @@ class LibraryViewModel(
 
     private val queryFlow = MutableStateFlow("")
 
-    /**
-     * Parsed first pages, keyed by ref and the file timestamp they were read at.
-     *
-     * A card shows what is actually drawn on the note, and the only place that lives is the file —
-     * the index deliberately holds no geometry. Bounded because a library can be long and a sheet
-     * of dense handwriting is not small; the cards ask for one at a time as they scroll into view.
-     */
-    private val previews = object : LinkedHashMap<String, Pair<Long, NoteThumbnail>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, NoteThumbnail>>) =
-            size > PREVIEW_CACHE_SIZE
+    // Limit both retained pixels and transient full-document reads on small heaps.
+    private val previews = object : LruCache<PreviewKey, ImageBitmap>(
+        minOf(16L * 1024 * 1024, Runtime.getRuntime().maxMemory() / 16).toInt(),
+    ) {
+        override fun sizeOf(key: PreviewKey, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
     }
+    private val readers = Semaphore(2)
+    private val locks = Array(32) { Mutex() }
 
     init {
         @OptIn(FlowPreview::class)
@@ -576,37 +582,44 @@ class LibraryViewModel(
 
     // ---- Previews ------------------------------------------------------------------------------
 
-    /**
-     * The first page of an ink note, for a card to draw.
-     *
-     * Returns null rather than throwing for a note that cannot be read: a card with blank paper on
-     * it is a better answer than a crash, and the note itself still opens.
-     */
-    override suspend fun load(note: LibraryItem.Note): NoteThumbnail? {
-        peek(note)?.let { return it }
-        if (note.summary.kind != NoteKind.INK) return null
-        val key = note.ref.value
-        val stampedAt = note.modifiedAt
-        val sheet = repository.load(note.ref).getOrNull()?.sheet ?: return null
-        val images = withContext(Dispatchers.Default) { thumbnailImages(sheet) } + thumbnailPdf(sheet)
-        val thumbnail = NoteThumbnail(sheet, images)
-        synchronized(previews) { previews[key] = stampedAt to thumbnail }
-        return thumbnail
-    }
+    override fun peek(key: PreviewKey): ImageBitmap? = previews.get(key)
+
+    override suspend fun load(note: LibraryItem.Note, key: PreviewKey, painter: PreviewPainter): ImageBitmap? =
+        withContext(Dispatchers.Default) {
+            // Duplicate requests wait outside the worker limit and share the first result.
+            locks[key.hashCode() and locks.lastIndex].withLock {
+                peek(key) ?: readers.withPermit {
+                    try {
+                        val sheet = repository.readPreview(note.ref)
+                        ensureActive()
+                        val images = thumbnailImages(sheet, key.size.width) + thumbnailPdf(sheet, key.size.width)
+                        ensureActive()
+                        val bitmap = painter.render(sheet, images, key.order, key.size)
+                        ensureActive()
+                        previews.put(key, bitmap)
+                        bitmap
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        // An unreadable card still opens through the editor's normal error handling.
+                        null
+                    }
+                }
+            }
+        }
 
     /**
      * The pictures on [sheet]'s first page, decoded no larger than a card needs.
      *
-     * Sampled by powers of two against [THUMBNAIL_PAGE_PX] — a page that wide is already wider than
-     * any card — so a camera photo costs a few hundred kilobytes here, not tens of megabytes.
+     * Sample against [pageWidth] so a list row can request fewer pixels than a wide card.
      */
-    private fun thumbnailImages(sheet: Sheet): Map<String, ImageBitmap> {
+    private fun thumbnailImages(sheet: Sheet, pageWidth: Int): Map<String, ImageBitmap> {
         val format = sheet.format
         val out = HashMap<String, ImageBitmap>()
         for (image in sheet.blocks.filterIsInstance<ImageBlock>()) {
             val key = pictureKey(image)
             if (image.rect.top >= format.height || key in out) continue
-            val wanted = (THUMBNAIL_PAGE_PX * image.rect.width / format.width.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
+            val wanted = (pageWidth * image.rect.width / format.width.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
             decodePicture(image.bytes, image.crop, wanted)?.let { out[key] = it }
         }
         return out
@@ -618,29 +631,15 @@ class LibraryViewModel(
      * Read from the file the repository spooled it into when it loaded the note, which is the only
      * form a renderer can open; a note read some other way simply shows white paper.
      */
-    private suspend fun thumbnailPdf(sheet: Sheet): Map<String, ImageBitmap> {
+    private suspend fun thumbnailPdf(sheet: Sheet, pageWidth: Int): Map<String, ImageBitmap> {
         val format = sheet.format
         val block = sheet.blocks.firstOrNull { it is PdfPageBlock && sheet.pageOf(it) == 0 } as? PdfPageBlock
             ?: return emptyMap()
         val file = block.data.file ?: return emptyMap()
-        val width = (THUMBNAIL_PAGE_PX * block.rect.width / format.width.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
+        val width = (pageWidth * block.rect.width / format.width.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
         val height = (width * block.rect.height / block.rect.width.coerceAtLeast(1f)).toInt().coerceAtLeast(16)
         val bitmap = PdfPages.render(file, block.page, width, height) ?: return emptyMap()
         return mapOf(pdfPageKey(block) to bitmap)
-    }
-
-    /**
-     * The preview already in memory, if there is one, without suspending.
-     *
-     * A card's first frame is drawn before any coroutine can answer it, so without this every card
-     * came back from an open note as its placeholder icon and was repainted a frame later.
-     */
-    override fun peek(note: LibraryItem.Note): NoteThumbnail? {
-        if (note.summary.kind != NoteKind.INK) return null
-        synchronized(previews) {
-            val (stamp, sheet) = previews[note.ref.value] ?: return null
-            return sheet.takeIf { stamp == note.modifiedAt }
-        }
     }
 
     fun dismissImportError() = _state.update { it.copy(importError = null) }
@@ -667,12 +666,6 @@ class LibraryViewModel(
     companion object {
         /** Long enough to avoid a query per keystroke, short enough to feel live. */
         const val SEARCH_DEBOUNCE_MS = 180L
-
-        /** Roughly two screens of cards, so scrolling back up never re-reads a file. */
-        private const val PREVIEW_CACHE_SIZE = 48
-
-        /** The page width a card's pictures are decoded against. */
-        private const val THUMBNAIL_PAGE_PX = 480
 
         /**
          * [rootFolderName] and [untitledName] are passed in already translated: this view model has

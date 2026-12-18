@@ -5,7 +5,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
+import androidx.compose.runtime.State
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.debounce
+import pl.dakil.notes.editor.canvas.SheetTransform
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +57,11 @@ import kotlin.math.roundToInt
  * for as long as it is being cropped, because the parts cut away are shown faintly round it and the
  * crop moves with every sample of a drag, far too often to decode again each time.
  */
+@OptIn(FlowPreview::class)
 @Composable
 fun SheetImageLayer(
+    pages: State<IntRange>,
+    transform: SheetTransform,
     sheet: Sheet,
     ptToPx: Float,
     paged: Boolean,
@@ -62,27 +70,35 @@ fun SheetImageLayer(
     controller: SelectionController,
     modifier: Modifier = Modifier,
 ) {
-    val images = remember(sheet) { sheet.blocksInPaintOrder().filterIsInstance<ImageBlock>() }
-    if (images.isEmpty()) return
-    // By source and crop, since a bitmap holds only the part its crop shows.
+    val all = remember(sheet) { sheet.blocksInPaintOrder().filterIsInstance<ImageBlock>() }
+    if (all.isEmpty()) return
+    val window = pages.value
+    val images = remember(all, window, selected, cropping, sheet.format) {
+        all.filter { it.id == cropping || it.id in selected || sheet.pageOf(it) in window }
+    }
     val bitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
-
-    for (image in images) {
-        // Decoded at twice the size it is laid out at, so it stays sharp under a moderate zoom
-        // without holding a full camera frame per picture.
-        val width = (image.rect.width * ptToPx * 2f).roundToInt().coerceIn(64, 2048)
-        val name = pictureKey(image)
-        key(name) {
-            LaunchedEffect(name, width) {
-                ImageLoader.bitmap("sheet:${image.src}", width, image.crop) { image.bytes }
-                    ?.let { bitmaps[name] = it }
-            }
+    // A pinch only changes the requested resolution once it settles.
+    var zoom by remember(transform) { mutableStateOf(transform.zoom) }
+    LaunchedEffect(transform) {
+        snapshotFlow { transform.zoom }.debounce(180).collect { zoom = it }
+    }
+    val requests = remember(images, ptToPx, zoom, window, sheet.format) {
+        val middle = (window.first + window.last) / 2
+        images.sortedBy { kotlin.math.abs(sheet.pageOf(it) - middle) }.groupBy(::pictureKey).mapValues { (_, copies) ->
+            val image = copies.maxBy { it.rect.width }
+            val wanted = (image.rect.width * ptToPx * zoom).roundToInt().coerceIn(64, 2048)
+            image to (Integer.highestOneBit(wanted - 1) * 2)
         }
     }
-    // A crop that has been changed leaves its old bitmap behind; let go of what no block shows.
-    LaunchedEffect(images) {
-        val shown = images.mapTo(HashSet()) { pictureKey(it) }
-        bitmaps.keys.retainAll(shown)
+    LaunchedEffect(requests) {
+        bitmaps.keys.retainAll(requests.keys)
+        for ((name, request) in requests) {
+            val (image, width) = request
+            val bitmap = ImageLoader.bitmap("sheet:${image.src}", width, image.crop) { image.bytes }
+            // Shared decodes may finish after this page has left the window.
+            ensureActive()
+            if (bitmap != null) bitmaps[name] = bitmap
+        }
     }
 
     val croppingImage = cropping?.let { id -> images.firstOrNull { it.id == id } }

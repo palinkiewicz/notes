@@ -153,17 +153,19 @@ data class Sheet(
      * never be deleted — it is being held open by the end cap of a stroke on the page before it.
      * Everything else states its extent plainly in its bounds.
      */
-    fun contentBottom(): Float {
+    fun contentBottom(): Float = measuredBottom
+
+    // Sheet copies get a fresh measurement. Recomposition and page controls share it.
+    private val measuredBottom by lazy(LazyThreadSafetyMode.PUBLICATION) { measureBottom() }
+
+    private fun measureBottom(): Float {
         var bottom = 0f
         for (block in blocks) {
             val b = when (block) {
-                is InkBlock -> {
-                    var deepest = 0f
-                    for (stroke in block.strokes) {
-                        val y = block.transform.mapBounds(stroke.coreBounds).bottom
-                        if (y > deepest) deepest = y
-                    }
-                    deepest
+                is InkBlock -> if (block.transform.isIdentity) {
+                    block.strokes.cachedBottom() ?: block.strokes.maxOfOrNull { it.coreBounds.bottom } ?: 0f
+                } else {
+                    block.strokes.maxOfOrNull { block.transform.mapBounds(it.coreBounds).bottom } ?: 0f
                 }
                 else -> block.worldBounds().bottom
             }

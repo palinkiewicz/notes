@@ -35,7 +35,8 @@ import pl.dakil.notes.data.NoteViewState
 import pl.dakil.notes.editor.canvas.InkLevelLayer
 import pl.dakil.notes.editor.canvas.InkOverlay
 import pl.dakil.notes.editor.canvas.LiveInk
-import pl.dakil.notes.editor.canvas.inkLevels
+import pl.dakil.notes.editor.canvas.InkIndex
+import pl.dakil.notes.editor.canvas.InkWindow
 import pl.dakil.notes.editor.canvas.PageChrome
 import pl.dakil.notes.editor.canvas.RULER_END_MARGIN
 import pl.dakil.notes.editor.canvas.RULER_SNAP_BAND
@@ -440,13 +441,24 @@ private fun SheetLayers(
         }
     }
 
+    // Preload a short stretch of handwriting beyond the screen. Quantization keeps a pan
+    // inside one band entirely in the placement layer.
+    val inkWindow = remember(transform, format, ptToPx) {
+        derivedStateOf {
+            InkWindow.around(transform.visibleTop(), transform.visibleBottom(), format.height * ptToPx, transform.zoom)
+        }
+    }
+
     // Each kind of ink at its level, the selection lifted out of it, grouped once per edit. In
     // paint order, so a selection spanning two layers is redrawn in the order it was drawn in.
     val order = state.renderOrder
     val documentVersion = state.documentVersion
     val selection = state.selection
     val live = remember { LiveInk() }
-    val levels = remember(sheet, documentVersion, paged, pageCount, selection, order) {
+    val index = remember(order, pageCount, format.height, paged) {
+        InkIndex(order, pageCount, format.height, paged)
+    }
+    val levels = remember(sheet, documentVersion, index, selection) {
         val paintOrder = sheet.blocksInPaintOrder()
         // The selected strokes, pulled out of the document once per selection rather than looked
         // up per frame. `Stroke` declares no `equals`, so a plain HashSet is already keyed by
@@ -459,7 +471,10 @@ private fun SheetLayers(
                 for (i in indices) block.strokes.getOrNull(i)?.let(selected::add)
             }
         }
-        inkLevels(paintOrder, order, pageCount, format.height, paged, selected)
+        index.update(paintOrder, selected)
+    }
+    val denseLevels = remember(levels) {
+        levels.values.count { ink -> ink.buckets.pages.any { it.size >= 64 } }.coerceAtLeast(1)
     }
     val drawingLevel = if (state.tool.tool.isDrawing) order.levelOf(state.tool.tool) else -1
     val pdfPages = remember(sheet) { sheet.pdfPageIndices() }
@@ -506,6 +521,8 @@ private fun SheetLayers(
         // Pictures, wherever the order has them — on the paper and under everything written on it,
         // unless the user has said otherwise.
         SheetImageLayer(
+            pages = pages,
+            transform = transform,
             sheet = sheet,
             ptToPx = ptToPx,
             paged = paged,
@@ -517,6 +534,7 @@ private fun SheetLayers(
 
         // Text: the boxes, each standing where it was put and clipped to its own page.
         TextBoxLayer(
+            pages = pages,
             sheet = sheet,
             state = state,
             viewModel = viewModel,
@@ -535,6 +553,8 @@ private fun SheetLayers(
         for ((level, ink) in levels) {
             key(level) {
                 InkLevelLayer(
+                    inkWindow = { inkWindow.value },
+                    denseLevels = denseLevels,
                     ink = ink,
                     live = live,
                     drawsHere = level == drawingLevel,

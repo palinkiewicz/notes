@@ -173,6 +173,9 @@ class NoteRepository(
 
     // ---- Loading -------------------------------------------------------------------------------
 
+    /** A card must never register an open document, change save state or refresh conflict stamps. */
+    suspend fun readPreview(ref: StoreRef) = store.read(ref) { DakNoteReader.read(it, media).sheet }
+
     suspend fun load(ref: StoreRef): Result<Note> = runCatching {
         store.read(ref) { DakNoteReader.read(it, media) }
     }.onSuccess { note ->

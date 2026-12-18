@@ -7,6 +7,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -36,6 +39,7 @@ import kotlin.math.min
  */
 class LiveInk {
     val builder = StrokeBuilder()
+    internal val wetClip = Path()
     val shape = ShapeController()
     val version = mutableIntStateOf(0)
 }
@@ -87,6 +91,8 @@ internal fun inkLevels(
  */
 @Composable
 internal fun InkLevelLayer(
+    inkWindow: () -> InkWindow,
+    denseLevels: Int,
     ink: InkLevel,
     live: LiveInk,
     /** Whether the tool in hand draws into this level, so its wet stroke and shapes are painted here. */
@@ -101,7 +107,7 @@ internal fun InkLevelLayer(
     pages: () -> IntRange,
     modifier: Modifier = Modifier,
 ) {
-    val renderer = remember { StrokeRenderer() }
+    val renderer = remember(format, ptToPx, paged) { StrokeRenderer() }
     val graphicsContext = LocalGraphicsContext.current
     val pageLayers = remember(graphicsContext) { PageInkLayers(graphicsContext) }
     DisposableEffect(pageLayers) { onDispose { pageLayers.releaseAll() } }
@@ -109,13 +115,11 @@ internal fun InkLevelLayer(
     val selected = ink.selected
 
     Box(modifier) {
-        // The committed ink, a recorded layer per page. Its own render node, and reading nothing
-        // that changes per sample or per frame of a pan: the pen moving repaints the live layer
-        // above it, a pan moves the sheet, and neither replays a stroke into a display list. It is
-        // repainted when a page comes into the window or the document changes, and then each page
-        // whose ink is unchanged is a single call. See PageInkLayers.
+        // Only a change of window or document can require a new recording. Per-sample
+        // invalidations belong to the separate live canvas below.
         Canvas(Modifier.matchParentSize().graphicsLayer()) {
             val window = pages()
+            pageLayers.beginFrame(inkWindow(), denseLevels)
             val pageHeightPx = format.height * ptToPx
             val stride = SheetPainter.pageStridePx(format, ptToPx, paged)
             val layerSize = IntSize(ceil(size.width).toInt(), ceil(pageHeightPx).toInt())
@@ -125,7 +129,10 @@ internal fun InkLevelLayer(
                 // the window — which only continuous view's buckets ever do.
                 if (buckets.lastPage[page] < window.first) continue
                 val strokes = buckets.pages[page]
-                if (strokes.isEmpty()) continue
+                if (strokes.isEmpty()) {
+                    pageLayers.discard(page)
+                    continue
+                }
                 if (page < firstDrawn) firstDrawn = page
                 val top = page * stride
                 with(pageLayers) {
@@ -133,8 +140,8 @@ internal fun InkLevelLayer(
                     // page sits in the strip — and moving a page leaves it to be recorded only
                     // because its strokes have become new ones.
                     val draw: DrawScope.() -> Unit = {
-                        drawPage(page, strokes, top, layerSize, ptToPx) {
-                            with(renderer) { drawStrokes(strokes, ptToPx, -page * pageHeightPx) }
+                        drawPage(page, strokes, top, pageHeightPx, layerSize, ptToPx) { group ->
+                            with(renderer) { drawStrokes(group, ptToPx, -page * pageHeightPx) }
                         }
                     }
                     // A stroke drawn across a page break is a single continuous stroke in the
@@ -221,6 +228,9 @@ private fun DrawScope.drawLive(
             // restore, and there is no point paying it per page per frame to draw nothing.
             val pageHeightPx = format.height * ptToPx
             val gapPx = SheetPainter.PAGE_GAP_PT * ptToPx
+            // A stroke crossing a break uses one tessellation, clipped to both paper rectangles.
+            val crosses = wet && floor(builder.minY / format.height) != floor(builder.maxY / format.height)
+            if (crosses) live.wetClip.reset()
             for (page in window.first..min(window.last, pageCount - 1)) {
                 val top = page * (pageHeightPx + gapPx)
                 val docTop = page * format.height
@@ -237,11 +247,9 @@ private fun DrawScope.drawLive(
                         reshaping.width, reshaping.color, reshaping.blend, reshaping.filled,
                         reshaping.core,
                     )
-                    // Culled by page for a sharper reason: the wet stroke is tessellated on
-                    // every frame, so drawing it once per page would multiply that by the
-                    // number of pages in the window.
                     if (wet && builder.maxY >= docTop && builder.minY < docBottom) {
-                        drawWetStroke(builder, ptToPx, toStripPx)
+                        if (crosses) live.wetClip.addRect(Rect(0f, top, size.width, top + pageHeightPx))
+                        else drawWetStroke(builder, ptToPx, toStripPx)
                     }
                     if (held != null) drawShapePreview(
                         shape.outline, ptToPx, toStripPx,
@@ -250,6 +258,7 @@ private fun DrawScope.drawLive(
                     )
                 }
             }
+            if (crosses) clipPath(live.wetClip) { drawWetStroke(builder, ptToPx, toStripPx) }
         }
     }
 }

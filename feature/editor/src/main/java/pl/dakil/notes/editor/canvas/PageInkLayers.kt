@@ -3,85 +3,139 @@ package pl.dakil.notes.editor.canvas
 import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.IntSize
+import pl.dakil.notes.model.BlendId
 import pl.dakil.notes.model.Stroke
+import pl.dakil.notes.model.isAppendOf
+import kotlin.math.ceil
+import kotlin.math.floor
 
-/**
- * One recorded display list of committed ink per page, replayed until that page's ink changes.
- *
- * The path cache in `StrokeRenderer` made a redraw cheap to *prepare*, but a redraw still issued
- * one draw call per stroke, and every page in view was redrawn whenever anything on the sheet
- * moved — a pan, a sample of the pen. On a page of handwriting that is thousands of calls a frame,
- * which is what made a dense note stutter at the zoom it is read at.
- *
- * Recorded here, a page costs one draw call to put on screen. It is recorded again only when the
- * strokes it was recorded from are no longer the strokes on that page — compared by identity, which
- * is exact because a committed stroke is immutable — so writing on one page leaves every other
- * page's recording alone, and zoom never touches any of them: the layer is in unzoomed pixels and
- * the zoom is applied outside it.
- *
- * Nothing goes offscreen. A layer with no alpha or effect is replayed straight into the canvas it is
- * drawn into, so a multiplying highlighter still blends with the paper and text underneath it.
- */
+internal data class InkWindow(val top: Float, val bottom: Float, val raster: Boolean) {
+    companion object {
+        fun around(top: Float, bottom: Float, pageHeight: Float, zoom: Float): InkWindow {
+            val step = (pageHeight / 8f).coerceAtLeast(1f)
+            return InkWindow((floor(top / step) - 1) * step, (ceil(bottom / step) + 1) * step, zoom <= 1f)
+        }
+    }
+}
+
+/** Record immutable runs in paint order. Only the unfinished run changes during handwriting. */
 internal class PageInkLayers(private val context: GraphicsContext) {
+    private class Run(val layer: GraphicsLayer) {
+        var top = 0f
+        var left = 0f
+        var pixels = 0
+        var bottom = 0f
+        var recorded = false
+        var target = IntSize.Zero
+    }
 
-    private class Entry(val layer: GraphicsLayer) {
-        var strokes: List<Stroke>? = null
+    private class Entry {
+        val layers = ArrayList<Run>()
+        var strokes: List<Stroke> = emptyList()
         var size = IntSize.Zero
         var ptToPx = Float.NaN
+        var pageHeight = Float.NaN
     }
 
     private val entries = HashMap<Int, Entry>()
 
-    /**
-     * Draws [page]'s recording with its top at [topPx], re-recording it through [record] first if
-     * it was recorded from anything other than [strokes] at this [size] and [ptToPx].
-     */
+    private lateinit var window: InkWindow
+    private var remaining = 0
+
+    fun beginFrame(visible: InkWindow, denseLevels: Int) {
+        // The budget is in pixels across all dense levels (about 48 MiB of RGBA).
+        remaining = 12 * 1024 * 1024 / denseLevels
+        window = visible
+    }
+
+    fun discard(page: Int) {
+        entries.remove(page)?.layers?.forEach { context.releaseGraphicsLayer(it.layer) }
+    }
+
     fun DrawScope.drawPage(
         page: Int,
         strokes: List<Stroke>,
         topPx: Float,
+        pageHeightPx: Float,
         size: IntSize,
         ptToPx: Float,
-        record: DrawScope.() -> Unit,
+        record: DrawScope.(List<Stroke>) -> Unit,
     ) {
-        val entry = entries.getOrPut(page) { Entry(context.createGraphicsLayer()) }
-        val recorded = entry.strokes
-        if (recorded == null || entry.size != size || entry.ptToPx != ptToPx || !sameStrokes(recorded, strokes)) {
-            entry.layer.record(size) { record() }
-            entry.strokes = strokes
-            entry.size = size
-            entry.ptToPx = ptToPx
+        val entry = entries.getOrPut(page) { Entry() }
+        val count = (strokes.size + RUN - 1) / RUN
+        while (entry.layers.size > count) context.releaseGraphicsLayer(entry.layers.removeAt(entry.layers.lastIndex).layer)
+        val sameScale = entry.size == size && entry.ptToPx == ptToPx && entry.pageHeight == pageHeightPx
+        val first = if (sameScale) firstChangedRun(entry.strokes, strokes) else 0
+        for (i in first until count) {
+            if (i == entry.layers.size) entry.layers.add(Run(context.createGraphicsLayer()))
+            val group = strokes.subList(i * RUN, minOf(strokes.size, (i + 1) * RUN))
+            val run = entry.layers[i]
+            // Bound the render target to this run's ink. Whole-page textures per run would
+            // exhaust tablet GPU memory. Multiply needs the actual paper underneath it.
+            val left = floor(group.minOf { it.bounds.left } * ptToPx) - 2f
+            val top = floor(group.minOf { it.bounds.top } * ptToPx) - 2f
+            val width = (ceil(group.maxOf { it.bounds.right } * ptToPx) + 2f - left).toInt()
+            val height = (ceil(group.maxOf { it.bounds.bottom } * ptToPx) + 2f - top).toInt()
+            val eligible = group.size >= 64 && width in 1..4096 && height in 1..4096 &&
+                width * height <= 2 * 1024 * 1024 && group.all { it.blend == BlendId.NORMAL }
+            run.pixels = if (eligible) width * height else 0
+            run.left = if (eligible) left else 0f
+            run.top = if (eligible) top - page * pageHeightPx else 0f
+            run.bottom = if (eligible) run.top + height else Float.POSITIVE_INFINITY
+            run.target = if (eligible) IntSize(width, height) else size
+            run.recorded = false
         }
-        translate(0f, topPx) { drawLayer(entry.layer) }
+        entry.strokes = strokes
+        entry.size = size
+        entry.ptToPx = ptToPx
+        entry.pageHeight = pageHeightPx
+        for ((i, run) in entry.layers.withIndex()) {
+            if (run.pixels > 0 && (topPx + run.bottom < window.top || topPx + run.top > window.bottom)) {
+                run.layer.compositingStrategy = CompositingStrategy.Auto
+                continue
+            }
+            if (!run.recorded) {
+                val group = strokes.subList(i * RUN, minOf(strokes.size, (i + 1) * RUN))
+                run.layer.record(run.target) { translate(-run.left, -run.top) { record(group) } }
+                run.recorded = true
+            }
+            val cache = window.raster && run.pixels in 1..remaining
+            if (cache) remaining -= run.pixels
+            run.layer.compositingStrategy = if (cache) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            translate(run.left, topPx + run.top) { drawLayer(run.layer) }
+        }
     }
 
-    /**
-     * Lets go of the recordings of pages well outside [keep], so a long note scrolled end to end
-     * holds a window's worth of display lists rather than the whole document's. The margin keeps a
-     * page that has just slid out from being recorded again the moment it slides back.
-     */
-    fun retain(keep: IntRange, margin: Int = RETAIN_MARGIN) {
+    fun retain(keep: IntRange, margin: Int = 2) {
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (page, entry) = iterator.next()
             if (page < keep.first - margin || page > keep.last + margin) {
-                context.releaseGraphicsLayer(entry.layer)
+                entry.layers.forEach { context.releaseGraphicsLayer(it.layer) }
                 iterator.remove()
+            } else if (page !in keep) {
+                for (run in entry.layers) run.layer.compositingStrategy = CompositingStrategy.Auto
             }
         }
     }
 
     fun releaseAll() {
-        for (entry in entries.values) context.releaseGraphicsLayer(entry.layer)
+        for (entry in entries.values) entry.layers.forEach { context.releaseGraphicsLayer(it.layer) }
         entries.clear()
     }
+}
 
-    private companion object {
-        const val RETAIN_MARGIN = 2
-    }
+private const val RUN = 128
+
+internal fun firstChangedRun(before: List<Stroke>, after: List<Stroke>): Int {
+    if (sameStrokes(before, after)) return (after.size + RUN - 1) / RUN
+    if (after.isAppendOf(before)) return before.size / RUN
+    for (i in 0 until minOf(before.size, after.size)) if (before[i] !== after[i]) return i / RUN
+    return minOf(before.size, after.size) / RUN
 }
 
 /**

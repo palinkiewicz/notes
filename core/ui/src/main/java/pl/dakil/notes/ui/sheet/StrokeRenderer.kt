@@ -68,6 +68,10 @@ class StrokeRenderer {
 
     /** Scratch geometry for the wet stroke and the live shape, which are rebuilt every frame. */
     private val path = Path()
+    private val prefix = Path()
+    private var prefixBuilder: StrokeBuilder? = null
+    private var prefixGeneration = 0
+    private var prefixCount = 0
 
     /**
      * Scratch for the interior of a filled wet stroke or live shape.
@@ -357,9 +361,26 @@ class StrokeRenderer {
             return
         }
 
+        // The last quadratic ends at the nib and changes on the next sample. Everything
+        // through the previous midpoint is final for this stroke and strip mapping.
+        if (prefixBuilder !== builder || prefixGeneration != builder.generation) {
+            prefixBuilder = builder
+            prefixGeneration = builder.generation
+            prefixCount = 1
+            prefix.reset()
+            prefix.moveTo(builder.x(0) * ptToPx, toStripPx(builder.y(0)))
+        }
+        while (prefixCount < n - 1) {
+            val x = builder.x(prefixCount - 1) * ptToPx
+            val y = toStripPx(builder.y(prefixCount - 1))
+            prefix.quadraticTo(x, y, (x + builder.x(prefixCount) * ptToPx) * 0.5f,
+                (y + toStripPx(builder.y(prefixCount))) * 0.5f)
+            prefixCount++
+        }
         path.reset()
-        path.moveTo(builder.x(0) * ptToPx, toStripPx(builder.y(0)))
-        path.appendSmoothed(n, { builder.x(it) * ptToPx }, { toStripPx(builder.y(it)) })
+        if (n == 2) path.moveTo(builder.x(0) * ptToPx, toStripPx(builder.y(0))) else path.addPath(prefix)
+        path.quadraticTo(builder.x(n - 2) * ptToPx, toStripPx(builder.y(n - 2)),
+            builder.x(n - 1) * ptToPx, toStripPx(builder.y(n - 1)))
         // The flat factor, not the nominal width: a tool that thins by speed alone holds one width
         // for the whole stroke, and it is not necessarily the one on the slider.
         val width = builder.widthAt(0) * ptToPx

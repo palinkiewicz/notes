@@ -10,6 +10,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as BitmapCanvas
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntOffset
@@ -91,50 +95,89 @@ fun InkNotePreview(
         // The page is taller than the crop and the ink runs to the foot of it, so without this the
         // strokes paint straight over the title and date below the thumbnail and out of the card.
         Canvas(Modifier.fillMaxSize().clipToBounds()) {
-            drawRect(Color(format.background.color))
-            // The first page's PDF, if it has one: the paper, under every level.
-            for (block in sheet.blocks) {
-                if (block !is PdfPageBlock || sheet.pageOf(block) != 0) continue
-                val r = block.rect
-                val topLeft = Offset(r.left * ptToPx, r.top * ptToPx)
-                val size = Size(r.width * ptToPx, r.height * ptToPx)
-                drawRect(Color.White, topLeft, size)
-                images[pdfPageKey(block)]?.let { bitmap ->
-                    drawImage(
-                        image = bitmap,
-                        dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
-                        dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
-                    )
+            drawPreview(sheet, images, order, ptToPx, measurer, textStyle, renderer)
+        }
+    }
+}
+
+/** Capture the note typography on the UI thread. All mutable drawing state belongs to one job. */
+@Composable
+fun rememberPreviewPainter(): PreviewPainter {
+    val resolver = LocalFontFamilyResolver.current
+    val direction = LocalLayoutDirection.current
+    val style = MaterialTheme.typography.bodyLarge.copy(color = Color(TEXT_COLOR), lineHeight = TextUnit.Unspecified)
+    return remember(resolver, direction, style) { PreviewPainter(resolver, direction, style) }
+}
+
+class PreviewPainter internal constructor(
+    private val resolver: FontFamily.Resolver,
+    private val direction: LayoutDirection,
+    private val style: TextStyle,
+) {
+    fun render(sheet: Sheet, images: Map<String, ImageBitmap>, order: RenderOrder, size: IntSize): ImageBitmap {
+        val scale = size.width / sheet.format.width.coerceAtLeast(1f)
+        val density = Density(scale * PT_PER_DP, 1f)
+        val bitmap = ImageBitmap(size.width, size.height)
+        CanvasDrawScope().draw(density, direction, BitmapCanvas(bitmap), Size(size.width.toFloat(), size.height.toFloat())) {
+            drawPreview(sheet, images, order, scale, TextMeasurer(resolver, density, direction), style, StrokeRenderer())
+        }
+        bitmap.prepareToDraw()
+        return bitmap
+    }
+}
+
+private fun DrawScope.drawPreview(
+    sheet: Sheet,
+    images: Map<String, ImageBitmap>,
+    order: RenderOrder,
+    ptToPx: Float,
+    measurer: TextMeasurer,
+    textStyle: TextStyle,
+    renderer: StrokeRenderer,
+) {
+    val format = sheet.format
+    drawRect(Color(format.background.color))
+    // The first page's PDF, if it has one: the paper, under every level.
+    for (block in sheet.blocks) {
+        if (block !is PdfPageBlock || sheet.pageOf(block) != 0) continue
+        val r = block.rect
+        val topLeft = Offset(r.left * ptToPx, r.top * ptToPx)
+        val size = Size(r.width * ptToPx, r.height * ptToPx)
+        drawRect(Color.White, topLeft, size)
+        images[pdfPageKey(block)]?.let { bitmap ->
+            drawImage(
+                image = bitmap,
+                dstOffset = IntOffset(topLeft.x.roundToInt(), topLeft.y.roundToInt()),
+                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+            )
+        }
+    }
+    // Page 0 only: everything below the first page break belongs to a page this card is
+    // not showing, and the strip is one continuous coordinate space.
+    clipRect(bottom = format.height * ptToPx) {
+        val paintOrder = sheet.blocksInPaintOrder()
+        // Level by level, as on the sheet.
+        for ((level, members) in order.levels.withIndex()) {
+            when {
+                RenderLayer.IMAGES in members -> for (block in sheet.blocks) {
+                    if (block !is ImageBlock || block.rect.top >= format.height) continue
+                    drawImageBlock(block, images[pictureKey(block)], ptToPx)
                 }
-            }
-            // Page 0 only: everything below the first page break belongs to a page this card is
-            // not showing, and the strip is one continuous coordinate space.
-            clipRect(bottom = format.height * ptToPx) {
-                val paintOrder = sheet.blocksInPaintOrder()
-                // Level by level, as on the sheet.
-                for ((level, members) in order.levels.withIndex()) {
-                    when {
-                        RenderLayer.IMAGES in members -> for (block in sheet.blocks) {
-                            if (block !is ImageBlock || block.rect.top >= format.height) continue
-                            drawImageBlock(block, images[pictureKey(block)], ptToPx)
-                        }
 
-                        RenderLayer.TEXT in members -> for (block in paintOrder) {
-                            if (block is TextBlock) drawTextBlock(block, measurer, textStyle, ptToPx, format.height)
-                        }
+                RenderLayer.TEXT in members -> for (block in paintOrder) {
+                    if (block is TextBlock) drawTextBlock(block, measurer, textStyle, ptToPx, format.height)
+                }
 
-                        else -> for (block in paintOrder) {
-                            if (block !is InkBlock || !block.visible) continue
-                            with(renderer) {
-                                drawStrokes(
-                                    strokes = block.strokes.filter { order.levelOf(it.tool) == level },
-                                    ptToPx = ptToPx,
-                                    stripOffsetPx = 0f,
-                                    docTop = 0f,
-                                    docBottom = format.height,
-                                )
-                            }
-                        }
+                else -> for (block in paintOrder) {
+                    if (block !is InkBlock || !block.visible) continue
+                    with(renderer) {
+                        drawStrokes(
+                            strokes = block.strokes.filter { it.coreBounds.top < format.height && order.levelOf(it.tool) == level },
+                            ptToPx = ptToPx,
+                            stripOffsetPx = 0f,
+                            docTop = 0f,
+                            docBottom = format.height,
+                        )
                     }
                 }
             }

@@ -365,4 +365,18 @@ class SheetPagesTest {
         )
         assertEquals(2, before.withPageRemoved(2).contentPageCount())
     }
+
+    @Test
+    fun `cached height follows appends transforms and undo without changing old snapshots`() {
+        val layer = inkAt(pageHeight)
+        val before = Sheet(blocks = listOf(layer))
+        assertEquals(1, before.pageCount())
+        val extended = layer.copy(strokes = layer.strokes.appending(inkAt(pageHeight + 50f).strokes.single()))
+        val after = before.withBlock(extended)
+        assertEquals(2, after.pageCount())
+        val moved = extended.copy(transform = Affine.IDENTITY.copy(ty = pageHeight))
+        assertEquals(3, after.withBlock(moved).pageCount())
+        assertEquals(1, after.withBlock(layer).pageCount())
+        assertEquals(1, before.pageCount())
+    }
 }
